@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Faces and the Big Five · A photo experiment</title>
   <meta name="description" content="See which composite face your photo resembles more for each of the Big Five personality traits.">
-  <link rel="stylesheet" href="css/style.css?v=3">
+  <link rel="stylesheet" href="css/style.css?v=4">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23155D73'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -19,13 +19,34 @@
   </header>
   <p class="warning"><strong>FaceNet measures image similarity.</strong> It cannot tell you someone’s personality. Please use only your own photo and never use this to assess job candidates or colleagues.</p>
   <div class="workspace">
+    <section id="editor" aria-labelledby="editor-title" hidden>
+      <h2 id="editor-title" tabindex="-1">Check the crop</h2>
+      <p id="frame-help" role="status"></p>
+      <div class="stage">
+        <div id="cropper" class="cropper">
+          <canvas id="photo-canvas" hidden></canvas>
+          <canvas id="crop-source" aria-label="Your photo with the selected frame"></canvas>
+          <div class="crop-box" id="crop-box" tabindex="0" role="group" hidden
+               aria-describedby="frame-help" aria-label="Crop frame. Arrow keys move it. Shift plus arrow keys resize it.">
+            <span class="crop-handle" data-h="nw"></span><span class="crop-handle" data-h="ne"></span>
+            <span class="crop-handle" data-h="sw"></span><span class="crop-handle" data-h="se"></span>
+          </div>
+          <div id="inset" aria-hidden="true" hidden></div>
+        </div>
+      </div>
+      <p id="inset-help" hidden>The dashed line shows the tighter crop.</p>
+      <div class="print-actions">
+        <button id="restore" disabled>Reset to Auto</button>
+        <button id="replace">Change photo</button>
+      </div>
+    </section>
     <section class="setup" aria-labelledby="input-title">
       <div id="inputs">
         <h2 id="input-title">Example photo</h2>
         <button id="edit" hidden>Edit photo or crop</button>
         <div id="entry" hidden>
           <div id="chooser">
-            <p>Use a well-lit photo of your face, looking straight at the camera.</p>
+            <p>Use a well-lit photo of your face. The app will frame it automatically. You can adjust the frame before comparing.</p>
             <div class="tabs" role="tablist" aria-label="Photo source">
               <button role="tab" id="tab-upload" aria-controls="panel-upload" aria-selected="true" class="tab">Upload</button>
               <button role="tab" id="tab-camera" aria-controls="panel-camera" aria-selected="false" class="tab" tabindex="-1">Camera</button>
@@ -61,27 +82,6 @@
             </div>
 
           </div>
-          <figure class="print" id="print" hidden>
-            <div class="print-img">
-              <canvas id="photo-canvas" hidden></canvas>
-              <div class="cropper" id="cropper" hidden>
-                <canvas id="crop-source"></canvas>
-                <div class="crop-box" id="crop-box" tabindex="0" role="group"
-                     aria-label="Crop frame. Arrow keys move it. Shift plus arrow keys resize it.">
-                  <span class="crop-handle" data-h="nw"></span><span class="crop-handle" data-h="ne"></span>
-                  <span class="crop-handle" data-h="sw"></span><span class="crop-handle" data-h="se"></span>
-                </div>
-              </div>
-
-            </div>
-            <figcaption id="print-caption">Your photo will appear here</figcaption>
-            <div class="print-actions" id="print-actions" hidden>
-              <button class="btn btn-primary btn-small" id="crop-apply" hidden>Use this crop</button>
-              <button class="btn btn-small" id="crop-whole" hidden>Use auto crop</button>
-              <button class="btn btn-small" id="crop-open" hidden>Choose my own crop</button>
-            </div>
-          </figure>
-          <button id="replace" hidden>Change photo</button>
         </div>
         <div id="pair">
           <div class="photos">
@@ -89,7 +89,7 @@
             <figure><canvas id="tight-canvas" width="160" height="160"></canvas><figcaption><i class="marker tight"></i>Tighter</figcaption></figure>
           </div>
         </div>
-        <fieldset>
+        <fieldset id="composites">
           <legend>Composite faces</legend>
           <div class="choice">
             <label><input type="radio" name="gender" value="M" checked><span>Male</span></label>
@@ -97,7 +97,7 @@
           </div>
           <p>Each face averages 15 students who scored low or high on one trait.</p>
         </fieldset>
-        <fieldset aria-describedby="crop-info">
+        <fieldset id="crop-options" aria-describedby="crop-info">
           <legend>Which crop?</legend>
           <div class="choice modes">
             <label><input type="radio" name="mode" value="base" checked><span id="base-label">Auto</span></label>
@@ -142,13 +142,13 @@
   </div>
   <details class="method">
     <summary>How the comparison works and why it can mislead</summary>
-    <p>Auto uses MediaPipe to locate your face, level the eyes and frame it. If you draw your own frame, the app uses that area as drawn. Tighter keeps the same centre and takes 90% of the width and height. FaceNet-512 turns each selected crop into 512 numbers. The reference portraits stay fixed.</p>
+    <p>Auto uses MediaPipe to locate your face, level the eyes and frame it. Drag the frame or resize it to use your own crop. The preview shows the exact image the model will use. Tighter keeps the same centre and takes 90% of the width and height. FaceNet-512 turns each selected crop into 512 numbers. The reference portraits stay fixed.</p>
     <p>For each pair, the app subtracts cosine similarity to the low composite from similarity to the high composite. Each similarity ranges from −1 to +1. A gap of zero means the photo is equally close to both. Emotional stability reverses the neuroticism pair. Changing the crop changes which pixels the model sees. Even if the same face comes out ahead twice, that tells you nothing about how accurately it reflects your personality.</p>
     <p>The portraits come from <a href="https://bpspsychub.onlinelibrary.wiley.com/doi/10.1348/000712606X109648">Little &amp; Perrett (2007)</a>. Each combines just 15 students around age 20. This narrow sample and a model trained for face recognition give us no reliable basis for judging a person’s traits.</p>
     <p>The example uses the public test photo from the <a href="https://github.com/lstehlik2809/Estimating-personality-from-a-facial-photo">original Python project</a>. That script used a different face detector. For your own photo the app downloads the model (about 45 MB) and its software, then runs the comparison locally.</p>
   </details>
   <footer>Luděk Stehlík <a href="https://blog-about-people-analytics.netlify.app/posts/2026-11-10-detecting-personality-in-the-face-app/">Read the blog post</a> <a href="https://github.com/lstehlik2809/estimating-personality-from-a-facial-photo-app">Source code</a></footer>
 </main>
-<script type="module" src="js/app.js?v=3"></script>
+<script type="module" src="js/app.js?v=4"></script>
 </body>
 </html>

@@ -3,7 +3,7 @@
 // letterbox to 160x160 -> scale to [0, 1] -> FaceNet-512 -> L2-normalise -> cosine similarity.
 
 import { example } from './example.js';
-import { compare, selectedCrops } from './comparison.mjs?v=3';
+import { compare, selectedCrops, editorBounds, fromFrame, toFrame } from './comparison.mjs?v=4';
 
 const ORT_DIST = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
 const MP_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
@@ -32,9 +32,8 @@ const els = {
   panelUpload: $('panel-upload'), panelCamera: $('panel-camera'),
   dropzone: $('dropzone'), fileInput: $('file-input'),
   video: $('video'), camMsg: $('cam-msg'), camStart: $('cam-start'), camShoot: $('cam-shoot'), camStop: $('cam-stop'),
-  photoCanvas: $('photo-canvas'), printCaption: $('print-caption'),
-  print: $('print'), cropper: $('cropper'), cropSource: $('crop-source'), cropBox: $('crop-box'),
-  printActions: $('print-actions'), cropApply: $('crop-apply'), cropWhole: $('crop-whole'), cropOpen: $('crop-open'),
+  photoCanvas: $('photo-canvas'), editor: $('editor'),
+  cropper: $('cropper'), cropSource: $('crop-source'), cropBox: $('crop-box'),
   vfGuide: $('vf-guide'),
   run: $('run'), runNote: $('run-note'),
   progress: $('progress'), progressFill: $('progress-fill'), progressLabel: $('progress-label'),
@@ -43,7 +42,7 @@ const els = {
 
 const state = {
   hasPhoto: false, gender: 'M', sample: true, mode: 'base', manual: false, busy: false, stream: null,
-  caption: '', cropping: false, cropTouched: false, crop: { x: 0.15, y: 0.1, w: 0.7, h: 0.8 },
+  auto: null, area: null, crop: null,
 };
 let photoId = 0;
 let sessionPromise = null;
@@ -60,8 +59,11 @@ setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
 theme.onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
 
 function updateCropControls() {
-  const manual = state.manual || state.cropping;
-  $('base-caption').textContent = $('base-label').textContent = manual ? 'My crop' : 'Auto';
+  const { manual } = state;
+  const label = manual ? 'My crop' : 'Auto';
+  if ($('base-label').textContent === label && els.run.dataset.mode === state.mode) return;
+  els.run.dataset.mode = state.mode;
+  $('base-caption').textContent = $('base-label').textContent = label;
   $('base-info').textContent = manual
     ? 'My crop uses the frame you chose.'
     : 'Auto finds and crops the face for you.';
@@ -71,18 +73,21 @@ function updateCropControls() {
 
 function invalidate() {
   updateCropControls();
-  $('entry').hidden = els.run.hidden = state.sample;
+  $('entry').hidden = state.sample || state.hasPhoto;
+  els.run.hidden = state.sample;
+  els.editor.hidden = !state.hasPhoto;
+  els.results.hidden = state.hasPhoto;
+  $('input-title').textContent = state.sample ? 'Example photo' : state.hasPhoto ? 'What FaceNet sees' : 'Your photo';
   $('edit').hidden = true;
   $('pair').hidden = $('chart').hidden = true;
   $('context').textContent = state.sample ? 'Loading the example…'
-    : state.busy ? 'Comparing your photo…'
-    : state.hasPhoto ? 'Choose a set of composites and a crop, then select “' + els.run.textContent + '”.'
-    : 'Choose a file or take a photo. You can let the app frame your face or choose the crop yourself.';
+    : 'Choose a file or take a photo. You can adjust the automatic crop before comparing.';
   $('finding').textContent = '';
   els.traits.replaceChildren();
   $('data').replaceChildren();
   $('numbers').open = false;
   for (const canvas of [els.cropCanvas, $('tight-canvas')]) canvas.width = INPUT_SIZE;
+  if (state.crop) renderCrop();
 }
 
 function photoMode(sample) {
@@ -90,27 +95,32 @@ function photoMode(sample) {
   photoId++;
   selectTab('upload');
   state.sample = sample;
+  // Keep the crop options next to the live preview, including on mobile.
+  if (sample) $('composites').after($('crop-options'));
+  else $('composites').before($('crop-options'));
   state.manual = false;
   state.mode = 'base';
   document.querySelector('input[name="mode"][value="base"]').checked = true;
-  state.hasPhoto = state.cropping = false;
-  state.caption = '';
-  $('chooser').hidden = false;
-  $('replace').hidden = true;
-  els.printCaption.textContent = '';
+  state.hasPhoto = false;
+  drag = null;
+  state.auto = state.area = state.crop = null;
+  els.cropBox.hidden = true;
+  $('frame-help').textContent = '';
   els.fileInput.value = '';
   els.photoCanvas.width = els.cropSource.width = 0;
-  els.print.hidden = true;
-  $('entry').hidden = els.run.hidden = $('reset').hidden = sample;
+  $('reset').hidden = sample;
   $('own').hidden = !sample;
-  $('input-title').textContent = sample ? 'Example photo' : 'Your photo';
   showError(null);
   invalidate();
   refreshRunButton();
   if (sample) showExample();
 }
 
-$('edit').onclick = () => { invalidate(); els.cropOpen.focus(); };
+$('edit').onclick = () => {
+  invalidate();
+  els.cropBox.focus({preventScroll:true});
+  els.editor.scrollIntoView({block:matchMedia('(max-width: 900px)').matches ? 'start' : 'nearest'});
+};
 $('replace').onclick = $('own').onclick = () => { photoMode(false); els.tabUpload.focus(); };
 $('reset').onclick = () => { photoMode(true); $('own').focus(); };
 
@@ -137,95 +147,137 @@ for (const tab of [els.tabUpload, els.tabCamera]) {
 }
 
 // ---------- UI: photo intake ----------
-// The full photo lives in the crop-source canvas; photo-canvas holds what will be analysed
-// (the whole photo, or the region chosen in the cropper).
-function setPhoto(source, width, height, caption) {
-  els.print.hidden = false;
+// Keep the original pixels for inference. The editing canvas is a levelled
+// view of the same pixels, not another input to the embedding model.
+function setPhoto(source, width, height) {
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
-  const o = els.cropSource;
-  o.width = Math.round(width * scale);
-  o.height = Math.round(height * scale);
-  o.getContext('2d').drawImage(source, 0, 0, o.width, o.height);
-  photoId++;
-  state.caption = caption;
-  state.crop = { x: 0.15, y: 0.1, w: 0.7, h: 0.8 };
-  state.cropTouched = false;
+  const photo = els.photoCanvas;
+  photo.width = Math.max(1, Math.round(width * scale));
+  photo.height = Math.max(1, Math.round(height * scale));
+  photo.getContext('2d').drawImage(source, 0, 0, photo.width, photo.height);
   state.hasPhoto = true;
-  $('chooser').hidden = true;
-  $('replace').hidden = false;
   showError(null);
-  useRegion(null);
-  refreshRunButton();
+  invalidate();
+  detectFrame();
+  $('editor-title').focus({preventScroll:true});
+  els.editor.scrollIntoView({block:matchMedia('(max-width: 900px)').matches ? 'start' : 'nearest'});
 }
 
-// ---------- UI: cropper ----------
 const MIN_CROP = 0.12;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-function useRegion(crop) {
-  const o = els.cropSource, c = els.photoCanvas;
-  const r = crop
-    ? { x: Math.round(crop.x * o.width), y: Math.round(crop.y * o.height), w: Math.round(crop.w * o.width), h: Math.round(crop.h * o.height) }
-    : { x: 0, y: 0, w: o.width, h: o.height };
-  c.width = Math.max(1, r.w);
-  c.height = Math.max(1, r.h);
-  c.getContext('2d').drawImage(o, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
-  state.manual = Boolean(crop);
-  state.cropping = false;
-  els.cropper.hidden = true;
-  c.hidden = false;
-  els.print.classList.remove('is-cropping');
-  els.printCaption.textContent = state.caption + (crop ? ' (cropped)' : '');
-  els.printActions.hidden = false;
-  els.cropApply.hidden = true;
-  els.cropWhole.hidden = true;
-  els.cropOpen.hidden = false;
-  els.cropOpen.textContent = crop ? 'Adjust the crop' : 'Choose my own crop';
-  invalidate();
+function paintEditor(face) {
+  const area = state.area = editorBounds(els.photoCanvas, face);
+  const canvas = els.cropSource;
+  canvas.width = area.width;
+  canvas.height = area.height;
+  els.cropper.style.setProperty('--ratio', area.width / area.height);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, area.width, area.height);
+  ctx.translate(-area.x, -area.y);
+  if (face) {
+    ctx.translate(face.pivot.x, face.pivot.y);
+    ctx.rotate(-face.angle);
+    ctx.translate(-face.pivot.x, -face.pivot.y);
+  }
+  ctx.drawImage(els.photoCanvas, 0, 0);
 }
 
-function openCropper() {
-  const o = els.cropSource;
-  const ratio = o.width / o.height;
-  // The photo is letterboxed inside the square print; the cropper covers exactly the photo.
-  const w = ratio >= 1 ? 100 : ratio * 100, h = ratio >= 1 ? 100 / ratio : 100;
-  Object.assign(els.cropper.style, { width: `${w}%`, height: `${h}%`, left: `${(100 - w) / 2}%`, top: `${(100 - h) / 2}%` });
-  state.cropping = true;
-  els.cropper.hidden = false;
-  els.photoCanvas.hidden = true;
-  invalidate();
-  els.print.classList.add('is-cropping');
-  els.printCaption.textContent = 'Drag the frame over the face. Drag a corner to resize it.';
-  els.cropApply.hidden = false;
-  els.cropWhole.hidden = false;
-  els.cropOpen.hidden = true;
+async function detectFrame() {
+  const id = ++photoId;
+  state.auto = state.crop = null;
+  els.cropBox.hidden = $('inset').hidden = $('inset-help').hidden = true;
+  $('restore').hidden = false;
+  $('restore').disabled = true;
+  $('frame-help').textContent = 'Finding your face…';
+  $('input-title').textContent = 'Preparing preview…';
+  paintEditor(null);
+  refreshRunButton();
+  try {
+    const detector = await getDetector();
+    if (id !== photoId) return;
+    state.auto = findFace(detector, els.photoCanvas);
+    if (state.auto) {
+      paintEditor(state.auto);
+      restoreAuto();
+    } else {
+      state.crop = {x:.1, y:.1, w:.8, h:.8};
+      $('restore').hidden = true;
+      applyFrame();
+    }
+  } catch {
+    if (id !== photoId) return;
+    $('input-title').textContent = 'Your photo';
+    $('frame-help').textContent = 'The face detector could not load. Check your connection and try again.';
+    $('restore').textContent = 'Retry auto crop';
+    $('restore').disabled = false;
+  }
+}
+
+function restoreAuto() {
+  state.manual = false;
+  state.crop = toFrame(state.auto.box, state.area);
+  $('restore').textContent = 'Reset to Auto';
+  $('restore').hidden = false;
+  showError(null);
   renderCrop();
-  if (!state.cropTouched) suggestCrop(photoId);
+  refreshRunButton();
+}
+$('restore').onclick = () => {
+  if (!state.auto) return detectFrame();
+  restoreAuto();
+  els.cropBox.focus({preventScroll:true});
+};
+
+function currentFrame() {
+  if (!state.manual) return state.auto;
+  return { ...state.auto, angle: state.auto?.angle ?? 0, box: fromFrame(state.crop, state.area) };
+}
+
+function currentCrops() {
+  return selectedCrops(state.mode, currentFrame()).map(face => cropFace(els.photoCanvas, face));
+}
+
+function showPreviews(crops) {
+  const indices = cropIndices();
+  [els.cropCanvas, $('tight-canvas')].forEach((el,i) => {
+    const pos = indices.indexOf(i);
+    el.parentElement.hidden = pos < 0;
+    el.width = INPUT_SIZE;
+    if (pos >= 0) el.getContext('2d').drawImage(crops[pos], 0, 0);
+  });
+  $('pair').hidden = false;
+}
+
+function applyFrame() {
+  state.manual = true;
+  showError(null);
+  renderCrop();
+  refreshRunButton();
 }
 
 function renderCrop() {
+  $('input-title').textContent = 'What FaceNet sees';
+  updateCropControls();
   const { x, y, w, h } = state.crop;
-  Object.assign(els.cropBox.style, { left: `${x * 100}%`, top: `${y * 100}%`, width: `${w * 100}%`, height: `${h * 100}%` });
-}
-
-// Pre-places the frame around the detected face, unless the user has already moved it.
-async function suggestCrop(id) {
-  try {
-    const detector = await getDetector();
-    if (id !== photoId || state.cropTouched || !state.cropping) return;
-    const o = els.cropSource;
-    const face = largestFace(detector.detect(o).detections);
-    if (!face) return;
-    const b = face.boundingBox;
-    const x0 = clamp(b.originX - b.width * 0.35, 0, o.width), x1 = clamp(b.originX + b.width * 1.35, 0, o.width);
-    const y0 = clamp(b.originY - b.height * 0.6, 0, o.height), y1 = clamp(b.originY + b.height * 1.35, 0, o.height);
-    state.crop = { x: x0 / o.width, y: y0 / o.height, w: (x1 - x0) / o.width, h: (y1 - y0) / o.height };
-    renderCrop();
-  } catch { /* the suggestion is optional */ }
+  const place = (el,x,y,w,h) => Object.assign(el.style,
+    {left:x*100+'%', top:y*100+'%', width:w*100+'%', height:h*100+'%'});
+  els.cropBox.hidden = false;
+  place(els.cropBox, x,y,w,h);
+  $('inset').hidden = $('inset-help').hidden = state.mode === 'base';
+  place($('inset'), x+w*.05, y+h*.05, w*.9, h*.9);
+  $('restore').disabled = !state.manual;
+  const message = (!state.auto ? 'No face found. Frame your face manually.' :
+    state.manual ? 'You’re using your own crop.' : 'The white frame is the automatic crop.') +
+    ' Drag it to move it or drag a corner to resize it.';
+  if ($('frame-help').textContent !== message) $('frame-help').textContent = message;
+  showPreviews(currentCrops());
 }
 
 let drag = null;
 els.cropBox.addEventListener('pointerdown', (e) => {
+  if (drag || !e.isPrimary || e.button !== 0) return;
   drag = {
     handle: e.target.dataset.h || 'move', x: e.clientX, y: e.clientY,
     start: { ...state.crop }, rect: els.cropper.getBoundingClientRect(),
@@ -234,11 +286,11 @@ els.cropBox.addEventListener('pointerdown', (e) => {
   e.preventDefault();
 });
 els.cropBox.addEventListener('pointermove', (e) => {
-  if (!drag) return;
+  if (!drag || !e.isPrimary || state.busy) return;
   const dx = (e.clientX - drag.x) / drag.rect.width;
   const dy = (e.clientY - drag.y) / drag.rect.height;
   const s = drag.start;
-  state.cropTouched = true;
+  if (!dx && !dy && !state.manual) return;
   if (drag.handle === 'move') {
     state.crop = { ...s, x: clamp(s.x + dx, 0, 1 - s.w), y: clamp(s.y + dy, 0, 1 - s.h) };
   } else {
@@ -249,16 +301,15 @@ els.cropBox.addEventListener('pointermove', (e) => {
     if (drag.handle.includes('s')) b = clamp(s.y + s.h + dy, t + MIN_CROP, 1);
     state.crop = { x: l, y: t, w: r - l, h: b - t };
   }
-  renderCrop();
+  applyFrame();
 });
-for (const type of ['pointerup', 'pointercancel']) els.cropBox.addEventListener(type, () => { drag = null; });
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) els.cropBox.addEventListener(type, () => { drag = null; });
 
 els.cropBox.addEventListener('keydown', (e) => {
   const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
   if (!dir) return;
   e.preventDefault();
   const step = 0.02, c = state.crop;
-  state.cropTouched = true;
   if (e.shiftKey) {
     c.w = clamp(c.w + dir[0] * step, MIN_CROP, 1 - c.x);
     c.h = clamp(c.h + dir[1] * step, MIN_CROP, 1 - c.y);
@@ -266,12 +317,8 @@ els.cropBox.addEventListener('keydown', (e) => {
     c.x = clamp(c.x + dir[0] * step, 0, 1 - c.w);
     c.y = clamp(c.y + dir[1] * step, 0, 1 - c.h);
   }
-  renderCrop();
+  applyFrame();
 });
-
-els.cropApply.addEventListener('click', () => { useRegion(state.crop); els.cropOpen.focus(); });
-els.cropWhole.addEventListener('click', () => { useRegion(null); els.cropOpen.focus(); });
-els.cropOpen.addEventListener('click', () => { openCropper(); els.cropBox.focus(); });
 
 async function loadFile(file) {
   if (!file || state.busy) return;
@@ -284,7 +331,7 @@ async function loadFile(file) {
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
     if (id !== intake) { bitmap.close(); return; }
-    setPhoto(bitmap, bitmap.width, bitmap.height, `Uploaded: ${file.name}`);
+    setPhoto(bitmap, bitmap.width, bitmap.height);
     bitmap.close();
   } catch {
     if (id !== intake) return;
@@ -359,11 +406,9 @@ els.camShoot.addEventListener('click', () => {
   if (!v.videoWidth) return;
   // The preview is mirrored for comfort; the captured photo is not, so it matches a normal photograph.
   intake++;
-  setPhoto(v, v.videoWidth, v.videoHeight,
-    `Camera capture, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+  setPhoto(v, v.videoWidth, v.videoHeight);
   stopCamera();
-  els.cropOpen.focus();
-  els.print.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+
 });
 
 // ---------- Reference set and crop selection ----------
@@ -380,7 +425,8 @@ document.querySelectorAll('input[name="gender"], input[name="mode"]').forEach(in
 function refreshRunButton() {
   $('inputs').inert = state.busy;
   $('reset').disabled = state.busy;
-  els.run.disabled = !state.hasPhoto || state.busy;
+  els.editor.inert = state.busy;
+  els.run.disabled = !state.crop || state.busy;
   els.runNote.textContent = state.sample
     ? 'The example uses precomputed results. Your own photo stays in your browser.'
     : 'Your photo stays in this browser. The first comparison downloads FaceNet (about 45 MB) and its software.';
@@ -570,10 +616,10 @@ async function embedComposite(session, detector, name) {
 
 // ---------- Run ----------
 async function run(control) {
-  if (state.busy || !state.hasPhoto || !state.gender) return;
-  if (state.cropping) useRegion(state.crop); // the frame on screen is what gets analysed
+  if (state.busy || !state.hasPhoto || !state.gender || !state.crop) return;
   intake++;
   stopCamera();
+  drag = null;
   state.busy = true;
   refreshRunButton();
   showError(null);
@@ -582,24 +628,20 @@ async function run(control) {
     $('chart').style.visibility = 'hidden';
     $('pair').style.visibility = 'hidden';
     $('context').textContent = 'Comparing your photo…';
-  } else invalidate();
+  }
   const gender = state.gender;
 
   try {
-    setProgress(0.02, 'Loading the face-recognition model…');
-    const [session, detector] = await Promise.all([
-      getSession((p, bytes) => state.busy && setProgress(0.02 + 0.5 * p, `Downloading the model… ${(bytes / 1048576).toFixed(0)} MB`)),
-      getDetector(),
-    ]);
-
-    setProgress(0.55, 'Looking for a face in your photo…');
-    await nextFrame();
-    const face = findFace(detector, els.photoCanvas);
-    if (!face) {
-      throw new UserError('No face was found in this photo. Try one where a single face is clearly visible, facing the camera, and well lit.');
+    const crops = currentCrops();
+    const detector = await getDetector();
+    if (state.manual && !findFace(detector, cropFace(els.photoCanvas, currentFrame()))) {
+      throw new UserError('No face was found in the frame. Include the whole face or choose a different photo.');
     }
-    const crops = selectedCrops(state.mode, face, state.manual, els.photoCanvas)
-      .map(box => cropFace(els.photoCanvas, box));
+    setProgress(0.02, 'Loading the face-recognition model…');
+    const session = await getSession((p, bytes) =>
+      setProgress(0.02 + 0.5 * p, `Downloading the model… ${(bytes / 1048576).toFixed(0)} MB`));
+    setProgress(0.55, 'Comparing your photo…');
+    await nextFrame();
     const vectors = [];
     for (const crop of crops) vectors.push(await embed(session, crop));
 
@@ -627,7 +669,6 @@ async function run(control) {
   } catch (err) {
     els.progress.hidden = true;
     invalidate();
-    $('context').textContent = 'The comparison could not finish. Check the message below the photo.';
     console.error(err);
     showError(err instanceof UserError ? err.message
       : 'Something went wrong while loading the models or analysing the photo. Check your connection and try again.');
@@ -682,13 +723,11 @@ function renderResults(sets, crops) {
   const value = (text,i) => `<b class="${indices[i] ? 'tight-value' : 'base-value'}"><i class="marker ${marker(i)}"></i>${text}</b>`;
   $('legend').innerHTML = labels.map(value).join('');
   $('chart').classList.toggle('single', crops.length === 1);
-  [els.cropCanvas, $('tight-canvas')].forEach((el,i) => {
-    const pos = indices.indexOf(i);
-    el.parentElement.hidden = pos < 0;
-    el.width = INPUT_SIZE;
-    if (pos >= 0) el.getContext('2d').drawImage(crops[pos], 0, 0);
-  });
-  $('pair').hidden = $('chart').hidden = false;
+  showPreviews(crops);
+  $('chart').hidden = false;
+  els.editor.hidden = true;
+  els.results.hidden = false;
+  $('input-title').textContent = state.sample ? 'Example photo' : 'Your photo';
   $('entry').hidden = els.run.hidden = true;
   $('edit').hidden = state.sample;
   $('context').textContent = (state.sample ? 'Example photo' : 'Your photo') + ' · ' + setName +

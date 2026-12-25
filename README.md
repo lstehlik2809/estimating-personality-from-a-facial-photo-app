@@ -25,9 +25,12 @@ paper does not report ethnicity. The further a face is from that group, the less
 
 Everything runs in the browser; the photo never leaves the device.
 
-1. **Auto** uses MediaPipe BlazeFace to locate the face, level the eyes and crop it.
-   **Choose my own crop** switches Auto to **My crop**. The app checks for a face but preserves
-   the chosen rectangle and orientation. Non-square frames are padded to fit the model input.
+1. Uploading or capturing a photo runs MediaPipe BlazeFace and displays **Auto** immediately.
+   Drag the white frame or resize it by a corner to switch to **My crop**. Arrow keys move it,
+   Shift + arrows resize it, and **Reset to Auto** restores the original frame. When detection
+   fails, frame the face manually. The app checks for a face before running the comparison.
+   Both the frame and preview use the same eye alignment as the model. Non-square frames
+   are padded to fit the input. The dashed line marks the inner crop when selected.
    **Tighter** trims 5% from each edge of either frame automatically. **Both** compares
    the two versions to see how sensitive the result is to framing. Only selected crops are embedded.
 2. FaceNet-512, the model the original script uses through DeepFace, converted to ONNX and run with ONNX Runtime Web, turns the crop into a 512-number embedding.

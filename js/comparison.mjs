@@ -17,12 +17,32 @@ export function compare(traits, sets, gender) {
   });
 }
 
-// A manual frame has already been applied to the input canvas.
-export function selectedCrops(mode, detected, manual, canvas) {
-  const base = manual
-    ? { box: { x: 0, y: 0, w: canvas.width, h: canvas.height }, angle: 0 }
-    : detected;
+// The editor and FaceNet use the same coordinates after levelling the eyes.
+export function selectedCrops(mode, base) {
   if (mode === 'base') return [base];
   if (mode === 'tight') return [tighterFace(base)];
   return [base, tighterFace(base)];
+}
+
+// Include any padding required by the detector's frame at the photo edges.
+export function editorBounds(canvas, face) {
+  const box = face?.box ?? {x: 0, y: 0, w: canvas.width, h: canvas.height};
+  const x = Math.floor(Math.min(0, box.x)), y = Math.floor(Math.min(0, box.y));
+  const width = Math.ceil(Math.max(canvas.width, box.x + box.w)) - x;
+  const height = Math.ceil(Math.max(canvas.height, box.y + box.h)) - y;
+  return {x, y, width, height};
+}
+
+export function toFrame(box, area) {
+  return {
+    x: (box.x - area.x) / area.width, y: (box.y - area.y) / area.height,
+    w: box.w / area.width, h: box.h / area.height,
+  };
+}
+
+export function fromFrame(frame, area) {
+  return {
+    x: area.x + frame.x * area.width, y: area.y + frame.y * area.height,
+    w: frame.w * area.width, h: frame.h * area.height,
+  };
 }

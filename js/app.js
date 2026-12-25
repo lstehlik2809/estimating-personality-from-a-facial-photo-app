@@ -3,7 +3,7 @@
 // letterbox to 160x160 -> scale to [0, 1] -> FaceNet-512 -> L2-normalise -> cosine similarity.
 
 import { example } from './example.js';
-import { compare, tighterFace } from './comparison.mjs';
+import { compare, selectedCrops } from './comparison.mjs?v=3';
 
 const ORT_DIST = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
 const MP_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
@@ -42,7 +42,7 @@ const els = {
 };
 
 const state = {
-  hasPhoto: false, gender: 'M', sample: true, busy: false, stream: null,
+  hasPhoto: false, gender: 'M', sample: true, mode: 'base', manual: false, busy: false, stream: null,
   caption: '', cropping: false, cropTouched: false, crop: { x: 0.15, y: 0.1, w: 0.7, h: 0.8 },
 };
 let photoId = 0;
@@ -59,11 +59,25 @@ function setTheme(dark) {
 setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
 theme.onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
 
+function updateCropControls() {
+  const manual = state.manual || state.cropping;
+  $('base-caption').textContent = $('base-label').textContent = manual ? 'My crop' : 'Auto';
+  $('base-info').textContent = manual
+    ? 'My crop uses the frame you chose.'
+    : 'Auto finds and crops the face for you.';
+  els.run.textContent = state.mode === 'both' ? 'Compare both crops'
+    : state.mode === 'tight' ? 'Use tighter crop' : 'Compare my photo';
+}
+
 function invalidate() {
+  updateCropControls();
   $('entry').hidden = els.run.hidden = state.sample;
   $('edit').hidden = true;
   $('pair').hidden = $('chart').hidden = true;
-  $('context').textContent = state.sample ? 'Loading the example…' : 'Choose a photo and select Compare both crops to see the five pairs here.';
+  $('context').textContent = state.sample ? 'Loading the example…'
+    : state.busy ? 'Comparing your photo…'
+    : state.hasPhoto ? 'Choose a set of composites and a crop, then select “' + els.run.textContent + '”.'
+    : 'Choose a file or take a photo. You can let the app frame your face or choose the crop yourself.';
   $('finding').textContent = '';
   els.traits.replaceChildren();
   $('data').replaceChildren();
@@ -76,6 +90,9 @@ function photoMode(sample) {
   photoId++;
   selectTab('upload');
   state.sample = sample;
+  state.manual = false;
+  state.mode = 'base';
+  document.querySelector('input[name="mode"][value="base"]').checked = true;
   state.hasPhoto = state.cropping = false;
   state.caption = '';
   $('chooser').hidden = false;
@@ -122,7 +139,7 @@ for (const tab of [els.tabUpload, els.tabCamera]) {
 // ---------- UI: photo intake ----------
 // The full photo lives in the crop-source canvas; photo-canvas holds what will be analysed
 // (the whole photo, or the region chosen in the cropper).
-function setPhoto(source, width, height, caption, { openCrop = false } = {}) {
+function setPhoto(source, width, height, caption) {
   els.print.hidden = false;
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
   const o = els.cropSource;
@@ -138,7 +155,6 @@ function setPhoto(source, width, height, caption, { openCrop = false } = {}) {
   $('replace').hidden = false;
   showError(null);
   useRegion(null);
-  if (openCrop) openCropper();
   refreshRunButton();
 }
 
@@ -154,6 +170,7 @@ function useRegion(crop) {
   c.width = Math.max(1, r.w);
   c.height = Math.max(1, r.h);
   c.getContext('2d').drawImage(o, r.x, r.y, r.w, r.h, 0, 0, c.width, c.height);
+  state.manual = Boolean(crop);
   state.cropping = false;
   els.cropper.hidden = true;
   c.hidden = false;
@@ -163,7 +180,7 @@ function useRegion(crop) {
   els.cropApply.hidden = true;
   els.cropWhole.hidden = true;
   els.cropOpen.hidden = false;
-  els.cropOpen.textContent = crop ? 'Adjust the crop' : 'Crop to the face';
+  els.cropOpen.textContent = crop ? 'Adjust the crop' : 'Choose my own crop';
   invalidate();
 }
 
@@ -343,22 +360,20 @@ els.camShoot.addEventListener('click', () => {
   // The preview is mirrored for comfort; the captured photo is not, so it matches a normal photograph.
   intake++;
   setPhoto(v, v.videoWidth, v.videoHeight,
-    `Camera capture, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, { openCrop: true });
+    `Camera capture, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
   stopCamera();
-  els.cropBox.focus();
+  els.cropOpen.focus();
   els.print.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 });
 
-// ---------- UI: gender + run ----------
-document.querySelectorAll('input[name="gender"]').forEach((input) => {
+// ---------- Reference set and crop selection ----------
+document.querySelectorAll('input[name="gender"], input[name="mode"]').forEach(input => {
   input.addEventListener('change', () => {
-    state.gender = input.value;
+    state[input.name] = input.value;
+    showError(null);
     if (state.sample) showExample();
-    else {
-      invalidate();
-      showError(null);
-      refreshRunButton();
-    }
+    else if (!$('chart').hidden) run(input);
+    else invalidate();
   });
 });
 
@@ -554,7 +569,7 @@ async function embedComposite(session, detector, name) {
 }
 
 // ---------- Run ----------
-async function run() {
+async function run(control) {
   if (state.busy || !state.hasPhoto || !state.gender) return;
   if (state.cropping) useRegion(state.crop); // the frame on screen is what gets analysed
   intake++;
@@ -562,7 +577,12 @@ async function run() {
   state.busy = true;
   refreshRunButton();
   showError(null);
-  invalidate();
+  if (control) {
+    // Keep the controls in place while recomputing after a radio change.
+    $('chart').style.visibility = 'hidden';
+    $('pair').style.visibility = 'hidden';
+    $('context').textContent = 'Comparing your photo…';
+  } else invalidate();
   const gender = state.gender;
 
   try {
@@ -578,10 +598,10 @@ async function run() {
     if (!face) {
       throw new UserError('No face was found in this photo. Try one where a single face is clearly visible, facing the camera, and well lit.');
     }
-    const crop = cropFace(els.photoCanvas, face);
-    const tight = cropFace(els.photoCanvas, tighterFace(face));
-    const standardVec = await embed(session, crop);
-    const tightVec = await embed(session, tight);
+    const crops = selectedCrops(state.mode, face, state.manual, els.photoCanvas)
+      .map(box => cropFace(els.photoCanvas, box));
+    const vectors = [];
+    for (const crop of crops) vectors.push(await embed(session, crop));
 
     const names = TRAITS.flatMap((t) => [`${t.key}_${gender}A`, `${t.key}_${gender}B`]);
     compositeCache[gender] ??= {};
@@ -598,24 +618,31 @@ async function run() {
 
     const similarities = vec => Object.fromEntries(names.map(name =>
       [name.replace('_' + gender, ''), cosine(vec, cache[name])]));
-    renderResults([similarities(standardVec), similarities(tightVec)], [crop, tight]);
-    els.results.focus({ preventScroll: true });
-    els.results.scrollIntoView({block:'nearest'});
+    renderResults(vectors.map(similarities), crops);
+    if (!control) {
+      els.results.focus({ preventScroll: true });
+      els.results.scrollIntoView({block:'nearest'});
+    }
     els.progress.hidden = true;
   } catch (err) {
     els.progress.hidden = true;
+    invalidate();
+    $('context').textContent = 'The comparison could not finish. Check the message below the photo.';
     console.error(err);
     showError(err instanceof UserError ? err.message
       : 'Something went wrong while loading the models or analysing the photo. Check your connection and try again.');
   } finally {
+    $('chart').style.visibility = '';
+    $('pair').style.visibility = '';
     state.busy = false;
     refreshRunButton();
+    control?.focus({ preventScroll: true });
   }
 }
 
 class UserError extends Error {}
 
-els.run.addEventListener('click', run);
+els.run.addEventListener('click', () => run());
 
 // ---------- Results ----------
 const fmt = value => value.toFixed(3).replace('-0.000', '0.000');
@@ -623,7 +650,9 @@ const signed = value => {
   if (value !== 0 && Math.abs(value) < .0005) return (value > 0 ? '+' : '−') + Math.abs(value).toPrecision(1);
   return (value > 0 ? '+' : value < 0 ? '−' : '') + fmt(Math.abs(value));
 };
-const labels = ['Standard', 'Tighter'];
+function cropIndices() {
+  return state.mode === 'both' ? [0, 1] : [state.mode === 'base' ? 0 : 1];
+}
 const examples = ['standard', 'tight'].map(name => {
   const img = new Image();
   img.src = 'images/example-' + name + '.png';
@@ -633,7 +662,10 @@ const examples = ['standard', 'tight'].map(name => {
 async function showExample() {
   try {
     await Promise.all(examples.map(img => img.decode()));
-    if (state.sample) renderResults(example[state.gender], examples);
+    if (state.sample) {
+      const indices = cropIndices();
+      renderResults(indices.map(i => example[state.gender][i]), indices.map(i => examples[i]));
+    }
   } catch {
     if (state.sample) showError('The example could not load. Refresh the page or try your own photo.');
   }
@@ -644,12 +676,23 @@ function renderResults(sets, crops) {
   const maxGap = Math.max(...rows.flatMap(r => r.scores.map(s => Math.abs(s.gap))));
   const bound = Math.max(.15, Math.ceil(maxGap * 20) / 20);
   const setName = state.gender === 'M' ? 'male' : 'female';
-  [els.cropCanvas, $('tight-canvas')].forEach((el,i) => el.getContext('2d').drawImage(crops[i], 0, 0));
+  const indices = cropIndices();
+  const labels = indices.map(i => i ? 'Tighter' : $('base-label').textContent);
+  const marker = i => indices[i] ? 'tight' : '';
+  const value = (text,i) => `<b class="${indices[i] ? 'tight-value' : 'base-value'}"><i class="marker ${marker(i)}"></i>${text}</b>`;
+  $('legend').innerHTML = labels.map(value).join('');
+  $('chart').classList.toggle('single', crops.length === 1);
+  [els.cropCanvas, $('tight-canvas')].forEach((el,i) => {
+    const pos = indices.indexOf(i);
+    el.parentElement.hidden = pos < 0;
+    el.width = INPUT_SIZE;
+    if (pos >= 0) el.getContext('2d').drawImage(crops[pos], 0, 0);
+  });
   $('pair').hidden = $('chart').hidden = false;
   $('entry').hidden = els.run.hidden = true;
   $('edit').hidden = state.sample;
   $('context').textContent = (state.sample ? 'Example photo' : 'Your photo') + ' · ' + setName +
-    ' composites. The gap is cosine similarity to the high composite minus similarity to the low one. Zero means a tie.';
+    ' composites. Each bar points to the more similar face. The number is the gap in cosine similarity (high minus low).';
   $('min').textContent = '−' + bound.toFixed(2);
   $('max').textContent = '+' + bound.toFixed(2);
   els.traits.replaceChildren();
@@ -663,16 +706,25 @@ function renderResults(sets, crops) {
       <strong>${row.name}</strong>
       <figure><img src="${row.low}" alt="Low ${row.name.toLowerCase()} composite"><figcaption>Low</figcaption></figure>
       <div class="plot" role="img" aria-label="${description}">
-        ${row.scores.map((s,i) => `<div class="bar ${i ? 'tight' : ''}" style="left:${50 + Math.min(0,s.gap)*50/bound}%;width:${Math.abs(s.gap)*50/bound}%"><i class="marker ${i ? 'tight' : ''}" style="left:${s.gap < 0 ? 0 : 100}%"></i></div>`).join('')}
+        ${row.scores.map((s,i) => `<div class="bar ${marker(i)}" style="left:${50 + Math.min(0,s.gap)*50/bound}%;width:${Math.abs(s.gap)*50/bound}%"><i class="marker ${marker(i)}" style="left:${s.gap < 0 ? 0 : 100}%"></i></div>`).join('')}
       </div>
       <figure><img src="${row.high}" alt="High ${row.name.toLowerCase()} composite"><figcaption>High</figcaption></figure>
-      <div class="values" aria-hidden="true">${row.scores.map((s,i) => `<b><i class="marker ${i ? 'tight' : ''}"></i>${signed(s.gap)}</b>`).join('')}</div>`;
+      <div class="values" aria-hidden="true">${row.scores.map((s,i) => value(signed(s.gap), i)).join('')}</div>`;
     els.traits.append(item);
     row.scores.forEach((s,i) => {
       const tr = $('data').insertRow();
-      if (!i) tr.innerHTML = `<th scope="rowgroup" rowspan="2">${row.name.replace('Conscientiousness', 'Conscien&shy;tious&shy;ness')}</th>`;
+      if (!i) tr.innerHTML = `<th scope="rowgroup" rowspan="${row.scores.length}">${row.name.replace('Conscientiousness', 'Conscien&shy;tious&shy;ness')}</th>`;
       for (const v of [labels[i], fmt(s.lo), fmt(s.hi), signed(s.gap)]) tr.insertCell().textContent = v;
     });
+  }
+  if (sets.length === 1) {
+    const closest = rows.reduce((a,b) => Math.abs(a.scores[0].gap) <= Math.abs(b.scores[0].gap) ? a : b);
+    const gap = Math.abs(closest.scores[0].gap);
+    const side = closest.scores[0].gap < 0 ? 'low' : 'high';
+    $('finding').textContent = gap === 0 ? closest.name + ' is a tie.'
+      : 'For ' + closest.name.toLowerCase() + ', the ' + side + ' composite is closer by ' +
+        (gap < .0005 ? 'less than 0.001' : fmt(gap)) + '. That’s the smallest gap of the five.';
+    return;
   }
   const biggest = rows.reduce((a,b) => a.change >= b.change ? a : b);
   const flips = rows.filter(r => r.scores[0].gap * r.scores[1].gap < 0);

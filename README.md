@@ -6,7 +6,7 @@ An interactive, in-browser version of the experimental Python script from
 Upload a photo or take one with your camera. The app compares the face with composite faces that average
 people high and low in each Big Five trait, from
 [Little & Perrett (2007)](https://bpspsychub.onlinelibrary.wiley.com/doi/10.1348/000712606X109648), and reports
-which composite of each pair the face is closer to, together with the signed difference in cosine similarity (high minus low). The first view compares two crops of the
+which composite of each pair the face is closer to, together with the signed difference in cosine similarity (high minus low). The first view shows the automatic crop of the
 [public test photo](https://github.com/lstehlik2809/Estimating-personality-from-a-facial-photo/tree/main/photo).
 Switch between reference sets without downloading the model. Choose **Try your own photo** for local inference.
 Clearing a photo stops the camera, clears the input canvases and returns to the example.
@@ -25,10 +25,13 @@ paper does not report ethnicity. The further a face is from that group, the less
 
 Everything runs in the browser; the photo never leaves the device.
 
-1. A face detector (MediaPipe BlazeFace) finds the face, the image is rotated so the eyes are level, and the face is cropped.
+1. **Auto** uses MediaPipe BlazeFace to locate the face, level the eyes and crop it.
+   **Choose my own crop** switches Auto to **My crop**. The app checks for a face but preserves
+   the chosen rectangle and orientation. Non-square frames are padded to fit the model input.
+   **Tighter** trims 5% from each edge of either frame automatically. **Both** compares
+   the two versions to see how sensitive the result is to framing. Only selected crops are embedded.
 2. FaceNet-512, the model the original script uses through DeepFace, converted to ONNX and run with ONNX Runtime Web, turns the crop into a 512-number embedding.
-3. Each reference composite uses the standard crop. The photo also gets a second, concentric crop
-   with 90% of the original side length, using the same eye alignment. Cosine similarities are compared
+3. Each reference composite uses the standard crop. Cosine similarities are compared
    within each pair. The sign indicates the closer reference. A zero is a tie. Emotional stability reverses neuroticism.
 
 The example contains the two 160 × 160 model inputs and precomputed similarities in `js/example.js`,

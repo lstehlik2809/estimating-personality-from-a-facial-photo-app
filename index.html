@@ -3,169 +3,144 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Estimating personality from a facial photo</title>
-  <meta name="description" content="An experimental, in-browser demo that compares a facial photo with composite faces of people high and low in the Big Five traits. Educational use only.">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;600&family=IBM+Plex+Mono:wght@400;500&family=Young+Serif&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/style.css">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%231E1B18'/%3E%3Ccircle cx='16' cy='16' r='8' fill='none' stroke='%23EFE9DD' stroke-width='2.5'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23B5301A'/%3E%3C/svg%3E">
+  <title>Faces and the Big Five · A photo experiment</title>
+  <meta name="description" content="Compare two crops of one photo with ten composite faces and see how a small change in framing affects FaceNet similarity.">
+  <link rel="stylesheet" href="css/style.css?v=2">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%23155D73'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
 </head>
 <body>
-  <header class="masthead">
-    <div class="wrap">
-      <p class="eyebrow">Proof sheet · experimental</p>
-      <h1>Estimating personality from a facial photo</h1>
-      <p class="lede">
-        Your photo is compared with composite faces that average people scoring high and low on each
-        Big Five trait, taken from <a href="https://bpspsychub.onlinelibrary.wiley.com/doi/10.1348/000712606X109648" target="_blank" rel="noopener">Little &amp; Perrett (2007)</a>.
-        A face-recognition model (FaceNet-512) decides which composite of each pair your face sits closer to.
-      </p>
+<main>
+  <header>
+    <div>
+      <h1>Faces and the Big&nbsp;Five</h1>
+      <p>Does the model pick the same face when you crop the photo a little tighter?</p>
     </div>
+    <button id="theme" type="button">Dark mode</button>
   </header>
+  <p class="warning"><strong>FaceNet measures image similarity.</strong> It cannot tell you someone’s personality. Please use only your own photo and never use this to assess job candidates or colleagues.</p>
+  <div class="workspace">
+    <section class="setup" aria-labelledby="input-title">
+      <div id="inputs">
+        <h2 id="input-title">Example photo</h2>
+        <button id="edit" hidden>Edit photo or crop</button>
+        <div id="entry" hidden>
+          <div id="chooser">
+            <p>Use a well-lit photo of your face, looking straight at the camera.</p>
+            <div class="tabs" role="tablist" aria-label="Photo source">
+              <button role="tab" id="tab-upload" aria-controls="panel-upload" aria-selected="true" class="tab">Upload</button>
+              <button role="tab" id="tab-camera" aria-controls="panel-camera" aria-selected="false" class="tab" tabindex="-1">Camera</button>
+            </div>
 
-  <main class="wrap">
-    <aside class="caveat" aria-label="Caveat">
-      <p class="stamp" aria-hidden="true">Not a diagnosis</p>
-      <p class="caveat-tag">Read this first</p>
-      <p>
-        This app is intended strictly for experimental and educational purposes. It does not provide a valid,
-        reliable, or scientifically endorsed method for inferring personality traits from facial images.
-        Personality is a complex, multi-dimensional construct that cannot be accurately assessed from appearance
-        alone. Any apparent patterns or outputs should be interpreted as illustrative artifacts of the dataset and
-        method, not as diagnostic or predictive insights. Use responsibly and with critical awareness of ethical
-        and scientific limitations.
-      </p>
-    </aside>
-
-    <section class="step" aria-labelledby="s1">
-      <h2 id="s1"><span class="frame-no">1</span>Get a photo in</h2>
-      <p class="hint">One face, looking at the camera, evenly lit. After taking a photo you can crop it down to the face. The photo is processed in your browser and never leaves your device.</p>
-
-      <div class="tabs" role="tablist" aria-label="Photo source">
-        <button role="tab" id="tab-upload" aria-controls="panel-upload" aria-selected="true" class="tab">Upload a photo</button>
-        <button role="tab" id="tab-camera" aria-controls="panel-camera" aria-selected="false" class="tab" tabindex="-1">Use the camera</button>
-      </div>
-
-      <div class="source-grid">
-        <div class="source-panels">
-          <div role="tabpanel" id="panel-upload" aria-labelledby="tab-upload">
-            <label class="dropzone" id="dropzone">
-              <input type="file" id="file-input" accept="image/*" class="visually-hidden">
-              <svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true"><path d="M8 34v6h32v-6M24 8v22M15 17l9-9 9 9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-              <span class="dz-main">Drop a photo here, or click to choose a file</span>
-              <span class="dz-sub">JPG, PNG or WebP</span>
-            </label>
-          </div>
-
-          <div role="tabpanel" id="panel-camera" aria-labelledby="tab-camera" hidden>
-            <div class="camera">
-              <div class="viewfinder">
-                <video id="video" playsinline muted></video>
-                <svg class="vf-guide" id="vf-guide" viewBox="0 0 400 300" preserveAspectRatio="xMidYMid meet" aria-hidden="true" hidden>
-                  <ellipse cx="200" cy="145" rx="72" ry="96"/>
-                  <path d="M20 50V20h30M350 20h30v30M380 250v30h-30M50 280H20v-30"/>
-                </svg>
-                <p class="cam-msg" id="cam-msg">The camera is off.</p>
+            <div class="source-panels">
+              <div role="tabpanel" id="panel-upload" aria-labelledby="tab-upload">
+                <label class="dropzone" id="dropzone">
+                  <input type="file" id="file-input" accept="image/*" class="visually-hidden">
+                  <svg viewBox="0 0 48 48" width="40" height="40" aria-hidden="true"><path d="M8 34v6h32v-6M24 8v22M15 17l9-9 9 9" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  <span class="dz-main">Choose a file or drop it here</span>
+                  <span class="dz-sub">JPG, PNG or WebP</span>
+                </label>
               </div>
-              <div class="cam-actions">
-                <button class="btn" id="cam-start">Turn the camera on</button>
-                <button class="btn btn-primary" id="cam-shoot" hidden>Take the photo</button>
-                <button class="btn" id="cam-stop" hidden>Turn it off</button>
+
+              <div role="tabpanel" id="panel-camera" aria-labelledby="tab-camera" hidden>
+                <div class="camera">
+                  <div class="viewfinder">
+                    <video id="video" playsinline muted></video>
+                    <svg class="vf-guide" id="vf-guide" viewBox="0 0 400 300" preserveAspectRatio="xMidYMid meet" aria-hidden="true" hidden>
+                      <ellipse cx="200" cy="145" rx="72" ry="96"/>
+                      <path d="M20 50V20h30M350 20h30v30M380 250v30h-30M50 280H20v-30"/>
+                    </svg>
+                    <p class="cam-msg" id="cam-msg">The camera is off.</p>
+                  </div>
+                  <div class="cam-actions">
+                    <button class="btn" id="cam-start">Turn the camera on</button>
+                    <button class="btn btn-primary" id="cam-shoot" hidden>Take the photo</button>
+                    <button class="btn" id="cam-stop" hidden>Turn it off</button>
+                  </div>
+                </div>
               </div>
             </div>
-          </div>
-        </div>
 
-        <figure class="print" id="print">
-          <div class="print-img">
-            <canvas id="photo-canvas" hidden></canvas>
-            <div class="cropper" id="cropper" hidden>
-              <canvas id="crop-source"></canvas>
-              <div class="crop-box" id="crop-box" tabindex="0" role="group"
-                   aria-label="Crop frame. Arrow keys move it. Shift plus arrow keys resize it.">
-                <span class="crop-handle" data-h="nw"></span><span class="crop-handle" data-h="ne"></span>
-                <span class="crop-handle" data-h="sw"></span><span class="crop-handle" data-h="se"></span>
+          </div>
+          <figure class="print" id="print" hidden>
+            <div class="print-img">
+              <canvas id="photo-canvas" hidden></canvas>
+              <div class="cropper" id="cropper" hidden>
+                <canvas id="crop-source"></canvas>
+                <div class="crop-box" id="crop-box" tabindex="0" role="group"
+                     aria-label="Crop frame. Arrow keys move it. Shift plus arrow keys resize it.">
+                  <span class="crop-handle" data-h="nw"></span><span class="crop-handle" data-h="ne"></span>
+                  <span class="crop-handle" data-h="sw"></span><span class="crop-handle" data-h="se"></span>
+                </div>
               </div>
+
             </div>
-            <p class="print-empty" id="print-empty">No photo yet</p>
-          </div>
-          <figcaption id="print-caption">Your photo will appear here</figcaption>
-          <div class="print-actions" id="print-actions" hidden>
-            <button class="btn btn-primary btn-small" id="crop-apply" hidden>Use this crop</button>
-            <button class="btn btn-small" id="crop-whole" hidden>Keep the whole photo</button>
-            <button class="btn btn-small" id="crop-open" hidden>Crop to the face</button>
-          </div>
-        </figure>
-      </div>
-    </section>
-
-    <section class="step" aria-labelledby="s2">
-      <h2 id="s2"><span class="frame-no">2</span>Pick the set of composites</h2>
-      <p class="hint">The study built separate composite faces for men and women. Choose the set the photo should be compared with.</p>
-      <p class="hint">Each composite averages just 15 faces of students around 20 years old who, judging by the images, look white (the paper does not report ethnicity). The further a face is from that group, the less the comparison means.</p>
-      <div class="choice" role="radiogroup" aria-label="Composite set">
-        <label class="choice-opt"><input type="radio" name="gender" value="M"><span>Male composites</span></label>
-        <label class="choice-opt"><input type="radio" name="gender" value="F"><span>Female composites</span></label>
-      </div>
-    </section>
-
-    <section class="step" aria-labelledby="s3">
-      <h2 id="s3"><span class="frame-no">3</span>Develop</h2>
-      <div class="run">
-        <button class="btn btn-primary btn-big" id="run" disabled>Compare the photo</button>
-        <p class="run-note" id="run-note">Add a photo and pick a composite set first.</p>
-      </div>
-      <div class="progress" id="progress" hidden>
-        <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-        <p class="progress-label" id="progress-label" role="status" aria-live="polite"></p>
-      </div>
-      <p class="error" id="error" role="alert" hidden></p>
-    </section>
-
-    <section class="results" id="results" aria-labelledby="s4" hidden>
-      <h2 id="s4"><span class="frame-no">4</span>The proof sheet</h2>
-      <div class="results-head">
-        <figure class="print print-small">
-          <div class="print-img"><canvas id="crop-canvas" width="160" height="160"></canvas></div>
-          <figcaption>What the model saw: your face, detected, levelled and cropped</figcaption>
-        </figure>
-        <div class="results-how">
-          <p>
-            Each row is one trait. The bar shows the <strong>gap in cosine similarity</strong> between your face and the two
-            composites: it points toward the composite your face is closer to. The gap is the only hint about how
-            strong the evidence is, and all rows share one scale.
-          </p>
-          <p class="results-reminder">These labels describe which blurry average face a neural network finds more similar to yours. They are not a personality assessment.</p>
+            <figcaption id="print-caption">Your photo will appear here</figcaption>
+            <div class="print-actions" id="print-actions" hidden>
+              <button class="btn btn-primary btn-small" id="crop-apply" hidden>Use this crop</button>
+              <button class="btn btn-small" id="crop-whole" hidden>Use full photo</button>
+              <button class="btn btn-small" id="crop-open" hidden>Crop to the face</button>
+            </div>
+          </figure>
+          <button id="replace" hidden>Change photo</button>
         </div>
+        <div id="pair">
+          <div class="photos">
+            <figure><canvas id="crop-canvas" width="160" height="160"></canvas><figcaption><i class="marker"></i>Standard</figcaption></figure>
+            <figure><canvas id="tight-canvas" width="160" height="160"></canvas><figcaption><i class="marker tight"></i>Tighter</figcaption></figure>
+          </div>
+          <p>The tighter crop is 10% smaller in both width and height.</p>
+        </div>
+        <fieldset>
+          <legend>Composite faces</legend>
+          <div class="choice">
+            <label><input type="radio" name="gender" value="M" checked><span>Male</span></label>
+            <label><input type="radio" name="gender" value="F"><span>Female</span></label>
+          </div>
+          <p>Each face averages 15 students who scored low or high on one trait.</p>
+        </fieldset>
+        <button id="own" class="primary">Try your own photo</button>
+        <button id="run" class="primary" hidden disabled>Compare both crops</button>
       </div>
-      <div class="strip" id="strip" aria-label="Summary: the composite your face is closer to, for each trait"></div>
-      <h3 class="sub">Frame by frame</h3>
-      <div class="traits" id="traits"></div>
-      <p class="axis-note" id="axis-note"></p>
+      <div id="progress" hidden>
+        <div class="progress-track"><div id="progress-fill"></div></div>
+        <p id="progress-label" role="status"></p>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <p id="run-note">The example uses precomputed results. Your own photo stays in your browser.</p>
+      <button id="reset" hidden>Clear photo and show example</button>
     </section>
 
-    <section class="method" aria-labelledby="s5">
-      <h2 id="s5">How it works</h2>
-      <ol class="method-list">
-        <li><strong>Find the face.</strong> A face detector locates the face, rotates it so the eyes are level, and crops it.</li>
-        <li><strong>Embed it.</strong> FaceNet-512, the same model the original Python script uses through the DeepFace library, turns the crop into a vector of 512 numbers.</li>
-        <li><strong>Compare.</strong> The same is done for the composite faces. For each trait, cosine similarity to the "high" and "low" composite is computed, and the higher one wins.</li>
-      </ol>
-      <p class="method-foot">
-        Everything runs locally in your browser; the model (about 45&nbsp;MB) is downloaded once and then cached.
-        This is a browser port of the
-        <a href="https://github.com/lstehlik2809/Estimating-personality-from-a-facial-photo" target="_blank" rel="noopener">original Python script</a>
-        by Luděk Stehlík. It uses a different face detector than the script, so numbers can differ slightly.
-      </p>
+    <section id="results" aria-labelledby="output-title" tabindex="-1">
+      <h2 id="output-title">Which composite is closer?</h2>
+      <p id="context" aria-live="polite"></p>
+      <div id="chart" hidden>
+        <div class="row heading" aria-hidden="true">
+          <span>Big Five trait</span><span>Low</span>
+          <div class="axis"><span id="min"></span><span>0</span><span id="max"></span></div>
+          <span>High</span>
+          <span class="values"><b><i class="marker"></i>Standard</b><b><i class="marker tight"></i>Tighter</b></span>
+        </div>
+        <div id="traits"></div>
+        <p id="finding"></p>
+        <details id="numbers">
+          <summary>See all cosine similarities</summary>
+          <table>
+            <thead><tr><th scope="col">Trait</th><th scope="col">Crop</th><th scope="col">Low</th><th scope="col">High</th><th scope="col">Gap</th></tr></thead>
+            <tbody id="data"></tbody>
+          </table>
+        </details>
+      </div>
     </section>
-  </main>
-
-  <footer class="wrap footer">
-    <p>Composite images: Little, A. C., &amp; Perrett, D. I. (2007). Using composite images to assess accuracy in personality attribution to faces. <i>British Journal of Psychology, 98</i>(1), 111–126.</p>
-  </footer>
-
-  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/ort.min.js"></script>
-  <script type="module" src="js/app.js"></script>
+  </div>
+  <details class="method">
+    <summary>How the comparison works and why it can mislead</summary>
+    <p>MediaPipe finds the face and the app levels the eyes. It takes the standard square crop and a second one with the same centre and 90% of the side length. FaceNet-512 turns each crop into 512 numbers. The reference portraits always use the standard crop.</p>
+    <p>For each pair, the app subtracts cosine similarity to the low composite from similarity to the high composite. Each similarity ranges from −1 to +1. A gap of zero means the photo is equally close to both. Emotional stability reverses the neuroticism pair. The two gaps describe these particular crops, with no measure of confidence or personality.</p>
+    <p>The portraits come from <a href="https://bpspsychub.onlinelibrary.wiley.com/doi/10.1348/000712606X109648">Little &amp; Perrett (2007)</a>. Each combines just 15 students around age 20. This narrow sample and a model trained for face recognition give us no reliable basis for judging a person’s traits.</p>
+    <p>The example uses the public test photo from the <a href="https://github.com/lstehlik2809/Estimating-personality-from-a-facial-photo">original Python project</a>. That script used a different face detector. For your own photo the app downloads the model (about 45 MB) and its software, then runs the comparison locally.</p>
+  </details>
+  <footer>Luděk Stehlík <a href="https://blog-about-people-analytics.netlify.app/posts/2026-11-10-detecting-personality-in-the-face-app/">Read the blog post</a> <a href="https://github.com/lstehlik2809/estimating-personality-from-a-facial-photo-app">Source code</a></footer>
+</main>
+<script type="module" src="js/app.js?v=2"></script>
 </body>
 </html>

@@ -6,7 +6,10 @@ An interactive, in-browser version of the experimental Python script from
 Upload a photo or take one with your camera. The app compares the face with composite faces that average
 people high and low in each Big Five trait, from
 [Little & Perrett (2007)](https://bpspsychub.onlinelibrary.wiley.com/doi/10.1348/000712606X109648), and reports
-which composite of each pair the face is closer to, together with the absolute difference in cosine similarity.
+which composite of each pair the face is closer to, together with the signed difference in cosine similarity (high minus low). The first view compares two crops of the
+[public test photo](https://github.com/lstehlik2809/Estimating-personality-from-a-facial-photo/tree/main/photo).
+Switch between reference sets without downloading the model. Choose **Try your own photo** for local inference.
+Clearing a photo stops the camera, clears the input canvases and returns to the example.
 
 **Caveat: This app is intended strictly for experimental and educational purposes. It does not provide a valid,
 reliable, or scientifically endorsed method for inferring personality traits from facial images. Personality is a
@@ -24,7 +27,15 @@ Everything runs in the browser; the photo never leaves the device.
 
 1. A face detector (MediaPipe BlazeFace) finds the face, the image is rotated so the eyes are level, and the face is cropped.
 2. FaceNet-512, the model the original script uses through DeepFace, converted to ONNX and run with ONNX Runtime Web, turns the crop into a 512-number embedding.
-3. The composite faces go through the same steps. For each trait, cosine similarity to the "high" and "low" composite is compared.
+3. Each reference composite uses the standard crop. The photo also gets a second, concentric crop
+   with 90% of the original side length, using the same eye alignment. Cosine similarities are compared
+   within each pair. The sign indicates the closer reference. A zero is a tie. Emotional stability reverses neuroticism.
+
+The example contains the two 160 × 160 model inputs and precomputed similarities in `js/example.js`,
+generated in Chrome with the same model and preprocessing as the live comparison. It contains no embedding.
+For the male set the standard gaps are −0.031, +0.067, −0.100, +0.085 and −0.065 in display order.
+Upload the original test file without manual cropping to reproduce the comparison. Image decoding and
+resizing can vary slightly across browsers. Run `node --test tests/comparison.test.mjs` to check the calculations.
 
 ## Differences from the Python script
 
@@ -44,6 +55,6 @@ Then open http://localhost:8765. Camera capture needs `localhost` or HTTPS.
 ## Files
 
 - `index.html`, `css/`, `js/`: the app
-- `images/`: composite faces from the original repo
+- `images/`: composite faces and the two example crops from the original project
 - `models/`: FaceNet-512 (ONNX) and the face detector
 - `tools/convert_model.py`: recreates `models/facenet512.onnx` from DeepFace's weights

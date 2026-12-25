@@ -2,7 +2,8 @@
 // Pipeline (mirrors DeepFace.represent with Facenet512): detect face -> level the eyes -> crop ->
 // letterbox to 160x160 -> scale to [0, 1] -> FaceNet-512 -> L2-normalise -> cosine similarity.
 
-import { FaceDetector, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+import { example } from './example.js';
+import { compare, tighterFace } from './comparison.mjs';
 
 const ORT_DIST = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.19.2/dist/';
 const MP_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
@@ -18,11 +19,11 @@ const CROP = { sidePerEyeDistance: 2.7, eyeLineFromTop: 0.39 };
 // "A" composites average people high in the trait, "B" composites people low in it.
 // Neuroticism is reported reversed, as emotional stability, exactly like the original script.
 const TRAITS = [
-  { key: 'Agr', name: 'Agreeableness', hi: 'More agreeable', lo: 'Less agreeable', mid: 'Moderately agreeable', reversed: false },
-  { key: 'Con', name: 'Conscientiousness', hi: 'More conscientious', lo: 'Less conscientious', mid: 'Moderately conscientious', reversed: false },
-  { key: 'Ext', name: 'Extraversion', hi: 'More extraverted', lo: 'Less extraverted', mid: 'Moderately extraverted', reversed: false },
-  { key: 'Neu', name: 'Emotional stability', hi: 'More emotionally stable', lo: 'Less emotionally stable', mid: 'Moderately emotionally stable', reversed: true },
-  { key: 'Ope', name: 'Openness', hi: 'More open', lo: 'Less open', mid: 'Moderately open', reversed: false },
+  { key: 'Agr', name: 'Agreeableness', reversed: false },
+  { key: 'Con', name: 'Conscientiousness', reversed: false },
+  { key: 'Ext', name: 'Extraversion', reversed: false },
+  { key: 'Neu', name: 'Emotional stability', reversed: true },
+  { key: 'Ope', name: 'Openness', reversed: false },
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -31,23 +32,70 @@ const els = {
   panelUpload: $('panel-upload'), panelCamera: $('panel-camera'),
   dropzone: $('dropzone'), fileInput: $('file-input'),
   video: $('video'), camMsg: $('cam-msg'), camStart: $('cam-start'), camShoot: $('cam-shoot'), camStop: $('cam-stop'),
-  photoCanvas: $('photo-canvas'), printEmpty: $('print-empty'), printCaption: $('print-caption'),
+  photoCanvas: $('photo-canvas'), printCaption: $('print-caption'),
   print: $('print'), cropper: $('cropper'), cropSource: $('crop-source'), cropBox: $('crop-box'),
   printActions: $('print-actions'), cropApply: $('crop-apply'), cropWhole: $('crop-whole'), cropOpen: $('crop-open'),
-  strip: $('strip'), vfGuide: $('vf-guide'),
+  vfGuide: $('vf-guide'),
   run: $('run'), runNote: $('run-note'),
   progress: $('progress'), progressFill: $('progress-fill'), progressLabel: $('progress-label'),
-  error: $('error'), results: $('results'), traits: $('traits'), axisNote: $('axis-note'), cropCanvas: $('crop-canvas'),
+  error: $('error'), results: $('results'), traits: $('traits'), cropCanvas: $('crop-canvas'),
 };
 
 const state = {
-  hasPhoto: false, gender: null, busy: false, stream: null,
+  hasPhoto: false, gender: 'M', sample: true, busy: false, stream: null,
   caption: '', cropping: false, cropTouched: false, crop: { x: 0.15, y: 0.1, w: 0.7, h: 0.8 },
 };
 let photoId = 0;
 let sessionPromise = null;
 let detectorPromise = null;
 const compositeCache = {}; // gender -> { Agr_MA: Float32Array, ... }
+
+let intake = 0, cameraRequest = 0;
+const theme = $('theme');
+function setTheme(dark) {
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  theme.textContent = dark ? 'Light mode' : 'Dark mode';
+}
+setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
+theme.onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
+
+function invalidate() {
+  $('entry').hidden = els.run.hidden = state.sample;
+  $('edit').hidden = true;
+  $('pair').hidden = $('chart').hidden = true;
+  $('context').textContent = state.sample ? 'Loading the example…' : 'Choose a photo and select Compare both crops to see the five pairs here.';
+  $('finding').textContent = '';
+  els.traits.replaceChildren();
+  $('data').replaceChildren();
+  $('numbers').open = false;
+  for (const canvas of [els.cropCanvas, $('tight-canvas')]) canvas.width = INPUT_SIZE;
+}
+
+function photoMode(sample) {
+  intake++;
+  photoId++;
+  selectTab('upload');
+  state.sample = sample;
+  state.hasPhoto = state.cropping = false;
+  state.caption = '';
+  $('chooser').hidden = false;
+  $('replace').hidden = true;
+  els.printCaption.textContent = '';
+  els.fileInput.value = '';
+  els.photoCanvas.width = els.cropSource.width = 0;
+  els.print.hidden = true;
+  $('entry').hidden = els.run.hidden = $('reset').hidden = sample;
+  $('own').hidden = !sample;
+  $('input-title').textContent = sample ? 'Example photo' : 'Your photo';
+  showError(null);
+  invalidate();
+  refreshRunButton();
+  if (sample) showExample();
+}
+
+$('edit').onclick = () => { invalidate(); els.cropOpen.focus(); };
+$('replace').onclick = $('own').onclick = () => { photoMode(false); els.tabUpload.focus(); };
+$('reset').onclick = () => { photoMode(true); $('own').focus(); };
 
 // ---------- UI: tabs ----------
 function selectTab(which) {
@@ -75,6 +123,7 @@ for (const tab of [els.tabUpload, els.tabCamera]) {
 // The full photo lives in the crop-source canvas; photo-canvas holds what will be analysed
 // (the whole photo, or the region chosen in the cropper).
 function setPhoto(source, width, height, caption, { openCrop = false } = {}) {
+  els.print.hidden = false;
   const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
   const o = els.cropSource;
   o.width = Math.round(width * scale);
@@ -85,7 +134,8 @@ function setPhoto(source, width, height, caption, { openCrop = false } = {}) {
   state.crop = { x: 0.15, y: 0.1, w: 0.7, h: 0.8 };
   state.cropTouched = false;
   state.hasPhoto = true;
-  els.printEmpty.hidden = true;
+  $('chooser').hidden = true;
+  $('replace').hidden = false;
   showError(null);
   useRegion(null);
   if (openCrop) openCropper();
@@ -114,7 +164,7 @@ function useRegion(crop) {
   els.cropWhole.hidden = true;
   els.cropOpen.hidden = false;
   els.cropOpen.textContent = crop ? 'Adjust the crop' : 'Crop to the face';
-  els.results.hidden = true;
+  invalidate();
 }
 
 function openCropper() {
@@ -126,7 +176,7 @@ function openCropper() {
   state.cropping = true;
   els.cropper.hidden = false;
   els.photoCanvas.hidden = true;
-  els.results.hidden = true;
+  invalidate();
   els.print.classList.add('is-cropping');
   els.printCaption.textContent = 'Drag the frame over the face. Drag a corner to resize it.';
   els.cropApply.hidden = false;
@@ -207,16 +257,20 @@ els.cropWhole.addEventListener('click', () => { useRegion(null); els.cropOpen.fo
 els.cropOpen.addEventListener('click', () => { openCropper(); els.cropBox.focus(); });
 
 async function loadFile(file) {
-  if (!file) return;
+  if (!file || state.busy) return;
+  const id = ++intake;
+  els.fileInput.value = '';
   if (!file.type.startsWith('image/')) {
     showError('That file is not an image. Please choose a JPG, PNG or WebP photo.');
     return;
   }
   try {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    if (id !== intake) { bitmap.close(); return; }
     setPhoto(bitmap, bitmap.width, bitmap.height, `Uploaded: ${file.name}`);
     bitmap.close();
   } catch {
+    if (id !== intake) return;
     showError('This image could not be opened. Please try a different file.');
   }
 }
@@ -237,18 +291,25 @@ async function startCamera() {
     return;
   }
   els.camMsg.textContent = 'Waiting for permission to use the camera…';
+  const request = ++cameraRequest;
+  els.camStart.disabled = true;
   try {
-    state.stream = await navigator.mediaDevices.getUserMedia({
+    const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 960 } }, audio: false,
     });
-    els.video.srcObject = state.stream;
+    if (request !== cameraRequest) { stream.getTracks().forEach(t => t.stop()); return; }
+    state.stream = stream;
+    els.video.srcObject = stream;
     await els.video.play();
+    if (request !== cameraRequest) return;
     els.camMsg.hidden = true;
     els.vfGuide.hidden = false;
     els.camStart.hidden = true;
     els.camShoot.hidden = false;
     els.camStop.hidden = false;
   } catch (err) {
+    if (request !== cameraRequest) return;
+    stopCamera();
     const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError';
     const missing = err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError';
     els.camMsg.hidden = false;
@@ -259,7 +320,10 @@ async function startCamera() {
   }
 }
 
+window.addEventListener('pagehide', stopCamera);
 function stopCamera() {
+  cameraRequest++;
+  els.camStart.disabled = false;
   state.stream?.getTracks().forEach((t) => t.stop());
   state.stream = null;
   els.video.srcObject = null;
@@ -277,24 +341,34 @@ els.camShoot.addEventListener('click', () => {
   const v = els.video;
   if (!v.videoWidth) return;
   // The preview is mirrored for comfort; the captured photo is not, so it matches a normal photograph.
+  intake++;
   setPhoto(v, v.videoWidth, v.videoHeight,
     `Camera capture, ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`, { openCrop: true });
+  stopCamera();
+  els.cropBox.focus();
   els.print.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
 });
 
 // ---------- UI: gender + run ----------
 document.querySelectorAll('input[name="gender"]').forEach((input) => {
-  input.addEventListener('change', () => { state.gender = input.value; refreshRunButton(); });
+  input.addEventListener('change', () => {
+    state.gender = input.value;
+    if (state.sample) showExample();
+    else {
+      invalidate();
+      showError(null);
+      refreshRunButton();
+    }
+  });
 });
 
 function refreshRunButton() {
-  const ready = state.hasPhoto && state.gender && !state.busy;
-  els.run.disabled = !ready;
-  els.runNote.textContent = state.busy ? ''
-    : !state.hasPhoto && !state.gender ? 'Add a photo and pick a composite set first.'
-    : !state.hasPhoto ? 'Add a photo first.'
-    : !state.gender ? 'Pick a composite set first.'
-    : 'Ready. The first run downloads the model (about 45 MB).';
+  $('inputs').inert = state.busy;
+  $('reset').disabled = state.busy;
+  els.run.disabled = !state.hasPhoto || state.busy;
+  els.runNote.textContent = state.sample
+    ? 'The example uses precomputed results. Your own photo stays in your browser.'
+    : 'Your photo stays in this browser. The first comparison downloads FaceNet (about 45 MB) and its software.';
 }
 
 function showError(message) {
@@ -333,8 +407,20 @@ async function fetchWithProgress(url, onProgress) {
   return out;
 }
 
-function getSession(onProgress) {
+async function loadRuntime() {
+  if (window.ort) return;
+  await new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = ORT_DIST + 'ort.min.js';
+    script.onload = resolve;
+    script.onerror = reject;
+    document.head.append(script);
+  });
+}
+
+function getSession(onProgress = () => {}) {
   sessionPromise ??= (async () => {
+    await loadRuntime();
     ort.env.wasm.wasmPaths = ORT_DIST;
     const bytes = await fetchWithProgress(MODEL_URL, onProgress);
     return ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
@@ -344,6 +430,7 @@ function getSession(onProgress) {
 
 function getDetector() {
   detectorPromise ??= (async () => {
+    const { FaceDetector, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
     const fileset = await FilesetResolver.forVisionTasks(MP_WASM);
     return FaceDetector.createFromOptions(fileset, {
       baseOptions: { modelAssetPath: DETECTOR_URL, delegate: 'CPU' },
@@ -470,16 +557,18 @@ async function embedComposite(session, detector, name) {
 async function run() {
   if (state.busy || !state.hasPhoto || !state.gender) return;
   if (state.cropping) useRegion(state.crop); // the frame on screen is what gets analysed
+  intake++;
+  stopCamera();
   state.busy = true;
   refreshRunButton();
   showError(null);
-  els.results.hidden = true;
+  invalidate();
   const gender = state.gender;
 
   try {
     setProgress(0.02, 'Loading the face-recognition model…');
     const [session, detector] = await Promise.all([
-      getSession((p, bytes) => setProgress(0.02 + 0.5 * p, `Downloading the model… ${(bytes / 1048576).toFixed(0)} MB`)),
+      getSession((p, bytes) => state.busy && setProgress(0.02 + 0.5 * p, `Downloading the model… ${(bytes / 1048576).toFixed(0)} MB`)),
       getDetector(),
     ]);
 
@@ -490,7 +579,9 @@ async function run() {
       throw new UserError('No face was found in this photo. Try one where a single face is clearly visible, facing the camera, and well lit.');
     }
     const crop = cropFace(els.photoCanvas, face);
-    const photoVec = await embed(session, crop);
+    const tight = cropFace(els.photoCanvas, tighterFace(face));
+    const standardVec = await embed(session, crop);
+    const tightVec = await embed(session, tight);
 
     const names = TRAITS.flatMap((t) => [`${t.key}_${gender}A`, `${t.key}_${gender}B`]);
     compositeCache[gender] ??= {};
@@ -505,20 +596,11 @@ async function run() {
       done++;
     }
 
-    const rows = TRAITS.map((t) => {
-      const simA = cosine(photoVec, cache[`${t.key}_${gender}A`]);
-      const simB = cosine(photoVec, cache[`${t.key}_${gender}B`]);
-      return {
-        trait: t,
-        simHi: t.reversed ? simB : simA,
-        simLo: t.reversed ? simA : simB,
-        imgHi: `images/${t.key}_${gender}${t.reversed ? 'B' : 'A'}.png`,
-        imgLo: `images/${t.key}_${gender}${t.reversed ? 'A' : 'B'}.png`,
-      };
-    });
-
-    setProgress(1, 'Done.');
-    renderResults(rows, crop, gender);
+    const similarities = vec => Object.fromEntries(names.map(name =>
+      [name.replace('_' + gender, ''), cosine(vec, cache[name])]));
+    renderResults([similarities(standardVec), similarities(tightVec)], [crop, tight]);
+    els.results.focus({ preventScroll: true });
+    els.results.scrollIntoView({block:'nearest'});
     els.progress.hidden = true;
   } catch (err) {
     els.progress.hidden = true;
@@ -536,68 +618,70 @@ class UserError extends Error {}
 els.run.addEventListener('click', run);
 
 // ---------- Results ----------
-const fmt = (v) => v.toFixed(3);
-const RING = '<svg class="ring" viewBox="0 0 100 100" aria-hidden="true"><path pathLength="1" d="M54 6C25 3 5 22 6 50c1 29 21 45 46 44 28-1 43-20 42-46C93 22 75 4 45 8c-8 1-15 4-20 8"/></svg>';
-const signed = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + Math.abs(v).toFixed(3);
+const fmt = value => value.toFixed(3).replace('-0.000', '0.000');
+const signed = value => {
+  if (value !== 0 && Math.abs(value) < .0005) return (value > 0 ? '+' : '−') + Math.abs(value).toPrecision(1);
+  return (value > 0 ? '+' : value < 0 ? '−' : '') + fmt(Math.abs(value));
+};
+const labels = ['Standard', 'Tighter'];
+const examples = ['standard', 'tight'].map(name => {
+  const img = new Image();
+  img.src = 'images/example-' + name + '.png';
+  return img;
+});
 
-function renderResults(rows, crop, gender) {
-  els.cropCanvas.getContext('2d').drawImage(crop, 0, 0);
-  els.cropCanvas.classList.remove('develop');
-  void els.cropCanvas.offsetWidth; // restarts the animation on a repeat run
-  els.cropCanvas.classList.add('develop');
-
-  els.strip.replaceChildren(...rows.map((r, i) => {
-    const gap = r.simHi - r.simLo;
-    const frame = document.createElement('figure');
-    frame.className = 'strip-frame';
-    frame.innerHTML = `<img src="${gap < 0 ? r.imgLo : r.imgHi}" alt="" width="120" height="120">
-      <figcaption><span class="strip-no">${i + 1}A</span>${gap > 0 ? r.trait.hi : gap < 0 ? r.trait.lo : r.trait.mid}</figcaption>`;
-    return frame;
-  }));
-
-  const maxGap = Math.max(...rows.map((r) => Math.abs(r.simHi - r.simLo)));
-  const axisMax = Math.max(0.05, Math.ceil(maxGap * 20) / 20);
-  const setName = gender === 'M' ? 'male' : 'female';
-
-  els.traits.classList.remove('is-drawn');
-  els.strip.classList.remove('is-drawn');
-  els.traits.replaceChildren(...rows.map((r, i) => {
-    const gap = r.simHi - r.simLo;
-    const verdict = gap > 0 ? r.trait.hi : gap < 0 ? r.trait.lo : r.trait.mid;
-    const pct = (Math.abs(gap) / axisMax) * 50;
-    const row = document.createElement('article');
-    row.className = 'trait';
-    row.style.transitionDelay = `${i * 90}ms`;
-    row.innerHTML = `
-      <div class="trait-head">
-        <span class="trait-name">${r.trait.name}</span>
-        <span class="trait-verdict">${verdict}</span>
-        <span class="trait-diff">Abs. diff. in cosine sim.: ${fmt(Math.abs(gap))}</span>
-      </div>
-      <div class="trait-body">
-        <figure class="pole pole-lo ${gap < 0 ? 'is-winner' : ''}">
-          <div class="pole-frame"><img src="${r.imgLo}" alt="Composite ${setName} face: ${r.trait.lo.toLowerCase()}" width="84" height="84">${gap < 0 ? RING : ''}</div>
-          <figcaption><span class="pole-label">${r.trait.lo}</span><span class="pole-sim">cos ${fmt(r.simLo)}</span></figcaption>
-        </figure>
-        <div class="gap" role="img" aria-label="Gap in cosine similarity: ${signed(gap)}, toward ${verdict.toLowerCase()}">
-          <div class="gap-track"></div>
-          <div class="gap-bar ${gap >= 0 ? 'to-hi' : 'to-lo'}" style="width:${pct}%"></div>
-          <div class="gap-zero"></div>
-          <span class="gap-value ${gap >= 0 ? 'to-hi' : 'to-lo'}" >${signed(gap)}</span>
-        </div>
-        <figure class="pole pole-hi ${gap > 0 ? 'is-winner' : ''}">
-          <div class="pole-frame"><img src="${r.imgHi}" alt="Composite ${setName} face: ${r.trait.hi.toLowerCase()}" width="84" height="84">${gap > 0 ? RING : ''}</div>
-          <figcaption><span class="pole-label">${r.trait.hi}</span><span class="pole-sim">cos ${fmt(r.simHi)}</span></figcaption>
-        </figure>
-      </div>`;
-    return row;
-  }));
-
-  els.axisNote.textContent = `Bar scale: the full width of a bar track runs from −${axisMax.toFixed(2)} to +${axisMax.toFixed(2)} in cosine-similarity gap, the same for every trait. Cosine similarity itself ranges from −1 to 1.`;
-  els.results.hidden = false;
-  requestAnimationFrame(() => requestAnimationFrame(() => { els.traits.classList.add('is-drawn'); els.strip.classList.add('is-drawn'); }));
-  els.results.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+async function showExample() {
+  try {
+    await Promise.all(examples.map(img => img.decode()));
+    if (state.sample) renderResults(example[state.gender], examples);
+  } catch {
+    if (state.sample) showError('The example could not load. Refresh the page or try your own photo.');
+  }
 }
 
-// Exposed for verification against the Python script.
-window.__faceApp = { getSession, getDetector, findFace, cropFace, embed, embedComposite, cosine };
+function renderResults(sets, crops) {
+  const rows = compare(TRAITS, sets, state.gender);
+  const maxGap = Math.max(...rows.flatMap(r => r.scores.map(s => Math.abs(s.gap))));
+  const bound = Math.max(.15, Math.ceil(maxGap * 20) / 20);
+  const setName = state.gender === 'M' ? 'male' : 'female';
+  [els.cropCanvas, $('tight-canvas')].forEach((el,i) => el.getContext('2d').drawImage(crops[i], 0, 0));
+  $('pair').hidden = $('chart').hidden = false;
+  $('entry').hidden = els.run.hidden = true;
+  $('edit').hidden = state.sample;
+  $('context').textContent = (state.sample ? 'Example photo' : 'Your photo') + ' · ' + setName +
+    ' composites. The gap is cosine similarity to the high composite minus similarity to the low one. Zero means a tie.';
+  $('min').textContent = '−' + bound.toFixed(2);
+  $('max').textContent = '+' + bound.toFixed(2);
+  els.traits.replaceChildren();
+  $('data').replaceChildren();
+  for (const row of rows) {
+    const label = s => s.gap === 0 ? 'tie' : (s.gap > 0 ? 'high' : 'low') + ' composite closer';
+    const description = row.scores.map((s,i) => labels[i] + ' ' + signed(s.gap) + ', ' + label(s)).join('. ');
+    const item = document.createElement('div');
+    item.className = 'row trait';
+    item.innerHTML = `
+      <strong>${row.name}</strong>
+      <figure><img src="${row.low}" alt="Low ${row.name.toLowerCase()} composite"><figcaption>Low</figcaption></figure>
+      <div class="plot" role="img" aria-label="${description}">
+        ${row.scores.map((s,i) => `<div class="bar ${i ? 'tight' : ''}" style="left:${50 + Math.min(0,s.gap)*50/bound}%;width:${Math.abs(s.gap)*50/bound}%"><i class="marker ${i ? 'tight' : ''}" style="left:${s.gap < 0 ? 0 : 100}%"></i></div>`).join('')}
+      </div>
+      <figure><img src="${row.high}" alt="High ${row.name.toLowerCase()} composite"><figcaption>High</figcaption></figure>
+      <div class="values" aria-hidden="true">${row.scores.map((s,i) => `<b><i class="marker ${i ? 'tight' : ''}"></i>${signed(s.gap)}</b>`).join('')}</div>`;
+    els.traits.append(item);
+    row.scores.forEach((s,i) => {
+      const tr = $('data').insertRow();
+      if (!i) tr.innerHTML = `<th scope="rowgroup" rowspan="2">${row.name.replace('Conscientiousness', 'Conscien&shy;tious&shy;ness')}</th>`;
+      for (const v of [labels[i], fmt(s.lo), fmt(s.hi), signed(s.gap)]) tr.insertCell().textContent = v;
+    });
+  }
+  const biggest = rows.reduce((a,b) => a.change >= b.change ? a : b);
+  const flips = rows.filter(r => r.scores[0].gap * r.scores[1].gap < 0);
+  const ties = rows.some(r => r.scores.some(s => s.gap === 0));
+  $('finding').textContent = (flips.length
+    ? 'The closer face switches sides for ' + flips.map(r => r.name.toLowerCase()).join(', ') + '. '
+    : ties ? 'At least one comparison is tied. ' : 'The closer face stays the same for all five pairs. ') +
+    (biggest.change ? biggest.name + ' shows the largest shift, from ' + signed(biggest.scores[0].gap) +
+    ' to ' + signed(biggest.scores[1].gap) + '.' : 'Both crops give identical gaps.');
+}
+
+photoMode(true);

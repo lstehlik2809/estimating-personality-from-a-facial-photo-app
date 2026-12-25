@@ -7,9 +7,10 @@
   font-variant-numeric:tabular-nums;
 }
 :root[data-theme=dark] {
-  --ink:#eff8fc; --text:#d0dfe6; --petrol:#87d9ee; --rust:#ffa87d;
-  --paper:#10232e; --soft:#192f3d; --rule:#466270; --edge:#92aab6;
-  --accent:#203d4c; --warning:#332d2b; color-scheme:dark;
+  --ink:#f2f1ec; --text:#c7c9c7; --petrol:#94d7bf; --rust:#efba81;
+  --paper:#171819; --soft:#222425; --rule:#393c3d; --edge:#757c7b;
+  --accent:#23342f; --warning:#2d2822; --selected:#2d4b42;
+  color-scheme:dark;
 }
 * {box-sizing:border-box}
 [hidden] {display:none!important}
@@ -177,3 +178,21 @@ footer {padding:14px 0; gap:18px}
 #chart.single .plot::after {display:none}
 #chart.single .bar {top:calc(50% - 2px)}
 #crop-info {font-size:.92rem}
+
+/* Keep the bright fill for the main action. A quieter tint marks selections. */
+[data-theme=dark] :is(.choice input:checked + span, .tab[aria-selected=true]) {
+  color:var(--ink); background:var(--selected); border-color:var(--petrol);
+}
+[data-theme=dark] :is(button:not(.primary,.btn-primary,.tab),.tab[aria-selected=false]) {
+  background:var(--soft); color:var(--ink);
+}
+[data-theme=dark] :is(button:enabled:hover,.choice label:hover span) {
+  border-color:var(--petrol); box-shadow:inset 0 0 0 1px var(--petrol);
+}
+[data-theme=dark] :is(button.primary,.btn-primary):enabled:hover {background:#b1e6d3}
+[data-theme=dark] :is(.setup,.stage) {box-shadow:inset 0 0 0 1px var(--rule)}
+[data-theme=dark] :is(.heading, #run-note, footer) {color:#b4bab7}
+[data-theme=dark] #finding {color:#d5e9e1; border-radius:6px}
+[data-theme=dark] .plot::before, [data-theme=dark] .plot::after {background:#525756}
+[data-theme=dark] .viewfinder {background:#111213}
+[data-theme=dark] .crop-box {box-shadow:inset 0 0 0 2px #fff,0 0 0 9999px rgb(12 13 14 / .66)}

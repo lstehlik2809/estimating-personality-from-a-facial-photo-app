@@ -55,7 +55,6 @@ function setTheme(dark) {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   theme.textContent = dark ? 'Light mode' : 'Dark mode';
 }
-setTheme(matchMedia('(prefers-color-scheme: dark)').matches);
 theme.onclick = () => setTheme(document.documentElement.dataset.theme !== 'dark');
 
 function updateCropControls() {
